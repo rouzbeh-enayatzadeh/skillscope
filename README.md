@@ -2,10 +2,27 @@
 
 What data & AI jobs really ask for, and what they pay: skill extraction, salary prediction and CV matching on job postings.
 
+## What it does
+
+- **Skill demand per role**: a dictionary of 88 skills (with rules for tricky words such as R, Go and Excel) extracts skills from job descriptions. Evaluated against independent labels: precision 0.94, recall 0.97.
+- **Salary model**: CatBoost on log(salary) with role, seniority, state, industry, company size, title text and skills. Gives a P10 / P50 / P90 range and SHAP explanations.
+- **CV matching**: job descriptions are chunked and embedded (all-MiniLM-L6-v2). A CV is matched to the posting chunks, filtered by seniority, diversified, and compared on skills to show what is missing.
+- **Streamlit app** (`app/app.py`): salary estimate, CV matching with skill gap, and market overview.
+
+## Key results
+
+| Topic | Result |
+|---|---|
+| Data / AI postings (LinkedIn 2023–24) | 2,874 (2.3% of all), 958 with a salary |
+| Median salary by role | ML/AI Engineer 182k > Data Scientist 162k > Data Engineer 144k > BI Analyst 122k > Data Analyst 110k |
+| Salary model, data jobs (test) | median error 23.9k vs 27.6k for a group-median baseline, R² (log) 0.57 vs 0.41 |
+| Skills linked to higher pay (data jobs) | machine learning +9.9%, python +7.1%, deep learning +6.0%, aws +3.5%; excel −3.7% |
+
 ## Data
 
 - Main dataset: [LinkedIn Job Postings (2023-2024)](https://www.kaggle.com/datasets/arshkon/linkedin-job-postings) by arshkon, license CC BY-SA 4.0.
-- Second dataset: [Data Analyst Job Postings (Google search)](https://www.kaggle.com/datasets/lukebarousse/data-analyst-job-postings-google-search) by Luke Barousse, license Apache 2.0. Collection stopped in April 2025.
+- Second dataset: [Data Analyst Job Postings (Google search)](https://www.kaggle.com/datasets/lukebarousse/data-analyst-job-postings-google-search) by Luke Barousse, license Apache 2.0. Collection stopped in April 2025. Used only to check selection bias and to evaluate the skill extraction, not for training.
+- Optional: 2026 US data-job postings from the official [Adzuna API](https://developer.adzuna.com/) (`notebooks/06_adzuna_collect.ipynb`, `scripts/adzuna_daily.py`). Needs a free API key. The saved salary model does not use it (no measurable gain, see notebook 05).
 
 ## Setup
 
@@ -16,4 +33,38 @@ Needs a Kaggle API token in `~/.kaggle/access_token`.
     kaggle datasets download -d arshkon/linkedin-job-postings -p data/raw/linkedin --unzip
     kaggle datasets download -d lukebarousse/data-analyst-job-postings-google-search -p data/raw/gsearch --unzip
 
-The `data/` folder is gitignored and never committed.
+Then run the notebooks in order (01 → 05). They write the processed data to `data/processed/` and the salary models to `models/`. The `data/` folder is gitignored and never committed.
+
+Run the app:
+
+    streamlit run app/app.py
+
+Optional keys go in a `.env` file in the project folder (gitignored, never commit it):
+
+    ADZUNA_APP_ID=...        # notebook 06, live job search in the app
+    ADZUNA_APP_KEY=...
+    LLM_PROVIDER=groq        # notebook 08 and the application drafts in the app
+    GROQ_API_KEY=...
+
+## Project structure
+
+| Path | Content |
+|---|---|
+| `notebooks/01_eda_linkedin.ipynb` | Cleaning, salaries, data / AI filter, roles, seniority, description length |
+| `notebooks/02_eda_gsearch.ipynb` | Second dataset, selection bias between the two sources |
+| `notebooks/03_skill_extraction.ipynb` | Skill dictionary, skill profile per role, evaluation |
+| `notebooks/04_embeddings.ipynb` | Chunking, embeddings, sanity checks, CV matching, skill gap |
+| `notebooks/05_salary_model.ipynb` | Baselines, CatBoost, ranges, SHAP, learning curve, saved models |
+| `notebooks/06_adzuna_collect.ipynb` | Optional: Adzuna API collection |
+| `notebooks/07_job_clusters.ipynb` | Job profiles (clustering) and role label check |
+| `notebooks/08_job_agent.ipynb` | LLM job search agent and application drafts |
+| `src/` | Shared code: roles, skills, chunking, matching, salary model, Adzuna, LLM agent |
+| `models/` | Saved salary models used by the app |
+| `app/app.py` | Streamlit app |
+
+## Limitations
+
+- Salaries come only from postings that state pay: 44% of the LinkedIn data-job salaries are from CA, NY and WA (pay transparency laws), so the model reflects high-cost markets more than others.
+- LinkedIn data is from 2023–24, so salary estimates are likely conservative for 2026.
+- Salary ranges are not calibrated yet: the P10–P90 range covers 61% of real data-job salaries instead of 80%.
+- Skill extraction finds explicit mentions only ("classified reviews with sentence embeddings" is not detected as NLP).

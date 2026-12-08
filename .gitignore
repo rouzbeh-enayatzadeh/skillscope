@@ -224,3 +224,9 @@ __marimo__/
 
 # Project data
 data/
+
+# CatBoost training logs
+catboost_info/
+
+# Job agent drafts with personal data
+applications/

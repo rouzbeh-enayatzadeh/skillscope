@@ -385,7 +385,22 @@ with tab_cv:
                               saved.assign(score=saved_emb @ cv_vec) if len(saved) else saved],
                              ignore_index=True)
             if pool.empty:
-                st.info("No open postings found. Run the daily Adzuna script or check the API keys in .env.")
+                st.info("No live or saved Adzuna postings yet (add the Adzuna keys to .env or run "
+                        "scripts/adzuna_daily.py). Meanwhile, here are your best matches among the LinkedIn "
+                        "postings the app was built on (2023–24: examples of fitting jobs, no longer open).")
+                ex = top10.assign(
+                    salary_txt=top10["salary"].map(lambda s: f"${s / 1000:.0f}k" if pd.notna(s) else "–"),
+                    why=top10["text"].str.slice(0, 180) + "…",
+                )
+                st.dataframe(
+                    ex[["title", "company_name", "role", "level", "state", "salary_txt", "score", "why"]]
+                    .rename(columns={"title": "Title", "company_name": "Company", "role": "Role", "level": "Level",
+                                     "state": "State", "salary_txt": "Salary", "score": "Match",
+                                     "why": "Best-matching part of the posting"}),
+                    hide_index=True, width="stretch",
+                    column_config={"Match": st.column_config.ProgressColumn(
+                        "Match", min_value=0.0, max_value=1.0, format="%.2f")},
+                )
             else:
                 pool = pool.drop_duplicates("adzuna_id", keep="first")      # live first: freshest info wins
                 pool = pool[pool["level"].isin(levels)]

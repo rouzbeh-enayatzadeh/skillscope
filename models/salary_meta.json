@@ -93,7 +93,7 @@
     "industry",
     "source"
   ],
-  "adzuna_file": "adzuna_features_2026-12-06_1617.parquet",
+  "adzuna_file": null,
   "skills": [
     "airflow",
     "aws",
