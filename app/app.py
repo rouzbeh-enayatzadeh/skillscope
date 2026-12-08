@@ -389,6 +389,7 @@ with tab_cv:
                         "scripts/adzuna_daily.py). Meanwhile, here are your best matches among the LinkedIn "
                         "postings the app was built on (2023–24: examples of fitting jobs, no longer open).")
                 ex = top10.assign(
+                    state=top10["state"].fillna("–"),
                     salary_txt=top10["salary"].map(lambda s: f"${s / 1000:.0f}k" if pd.notna(s) else "–"),
                     why=top10["text"].str.slice(0, 180) + "…",
                 )
