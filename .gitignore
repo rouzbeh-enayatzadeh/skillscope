@@ -230,3 +230,6 @@ catboost_info/
 
 # Job agent drafts with personal data
 applications/
+
+# Files the Claude app saves into this folder
+Claude outputs/

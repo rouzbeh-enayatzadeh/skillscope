@@ -95,10 +95,15 @@ class SalaryPredictor:
         return build_X(data, self.encoder, self.meta["skill_cols"], cat=self.meta["cat_features"])[self.meta["columns"]]
 
     def predict_range(self, profile):
-        """Return the yearly salary range in dollars: P10, P50 (median) and P90."""
+        """Return the yearly salary range in dollars: P10, P50 (median) and P90.
+        P10 / P90 are widened by the conformal correction saved in salary_meta.json
+        (notebook 05, Step 5b): a separate correction for data jobs and for other jobs."""
         X = self._frame(profile)
         q = np.sort(self.quant.predict(X)[0])        # guard against crossing quantiles
-        return {"p10": float(np.exp(q[0])), "p50": float(np.exp(q[1])), "p90": float(np.exp(q[2]))}
+        conf = self.meta.get("conformal", {})        # older model folders: no correction
+        is_dj = int(profile.get("is_data_job", 1)) == 1
+        shift = conf.get("q_data_jobs" if is_dj else "q_other", 0.0)
+        return {"p10": float(np.exp(q[0] - shift)), "p50": float(np.exp(q[1])), "p90": float(np.exp(q[2] + shift))}
 
     def explain(self, profile, top=8):
         """Top features pushing this salary up or down, as % effect on the median prediction."""

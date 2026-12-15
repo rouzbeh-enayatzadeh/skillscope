@@ -254,7 +254,8 @@ with st.sidebar:
         "salary (all jobs, to train the salary model).\n"
         "- **Adzuna API 2026**: about 1,100 data postings with an employer-published salary.\n"
         "- Salary model: CatBoost on log(salary). Typical error on data jobs ≈ **22k** (median), "
-        "the P10–P90 range contains the real salary for about **7 in 10** postings.\n"
+        "the P10–P90 range is calibrated on unseen postings: it contains the real salary for about "
+        "**8 in 10** postings (about 3 in 4 for data jobs).\n"
         "- Skill effects are **associations** learned from postings, not guarantees."
     )
 
@@ -292,8 +293,8 @@ with tab_salary:
 
     with right:
         show_range(predictor.predict_range(profile))
-        st.caption("80% of similar postings should fall between P10 and P90; the model's ranges are a bit "
-                   "narrow (about 7 in 10), so read them as an estimate.")
+        st.caption("Calibrated range: about 8 in 10 real salaries of similar postings fall between P10 and P90 "
+                   "(about 3 in 4 for data jobs, where high salaries are often underestimated).")
 
         st.markdown("#### Why this salary?")
         contrib = predictor.explain(profile, top=8)

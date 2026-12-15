@@ -5,7 +5,7 @@ What data & AI jobs really ask for, and what they pay: skill extraction, salary 
 ## What it does
 
 - **Skill demand per role**: a dictionary of 88 skills (with rules for tricky words such as R, Go and Excel) extracts skills from job descriptions. Evaluated against independent labels: precision 0.94, recall 0.97.
-- **Salary model**: CatBoost on log(salary) with role, seniority, state, industry, company size, title text and skills. Gives a P10 / P50 / P90 range and SHAP explanations.
+- **Salary model**: CatBoost on log(salary) with role, seniority, state, industry, company size, title text and skills. Gives a P10 / P50 / P90 range, calibrated with split conformal prediction, and SHAP explanations.
 - **CV matching**: job descriptions are chunked and embedded (all-MiniLM-L6-v2). A CV is matched to the posting chunks, filtered by seniority, diversified, and compared on skills to show what is missing.
 - **Streamlit app** (`app/app.py`): salary estimate, CV matching with skill gap, and market overview.
 
@@ -16,6 +16,7 @@ What data & AI jobs really ask for, and what they pay: skill extraction, salary 
 | Data / AI postings (LinkedIn 2023–24) | 2,874 (2.3% of all), 958 with a salary |
 | Median salary by role | ML/AI Engineer 182k > Data Scientist 162k > Data Engineer 144k > BI Analyst 122k > Data Analyst 110k |
 | Salary model, data jobs (test) | median error 23.9k vs 27.6k for a group-median baseline, R² (log) 0.57 vs 0.41 |
+| Salary ranges P10–P90 (test) | conformal calibration: coverage 71% → 81% (data jobs 61% → 75%), target 80% |
 | Skills linked to higher pay (data jobs) | machine learning +9.9%, python +7.1%, deep learning +6.0%, aws +3.5%; excel −3.7% |
 
 ## Data
@@ -66,5 +67,5 @@ Optional keys go in a `.env` file in the project folder (gitignored, never commi
 
 - Salaries come only from postings that state pay: 44% of the LinkedIn data-job salaries are from CA, NY and WA (pay transparency laws), so the model reflects high-cost markets more than others.
 - LinkedIn data is from 2023–24, so salary estimates are likely conservative for 2026.
-- Salary ranges are not calibrated yet: the P10–P90 range covers 61% of real data-job salaries instead of 80%.
+- Salary ranges are calibrated on average (81% coverage), but data jobs reach only about 75%: the model underestimates high-paying data jobs (17% of real salaries above P90). Next: cross-conformal with separate lower / upper corrections.
 - Skill extraction finds explicit mentions only ("classified reviews with sentence embeddings" is not detected as NLP).
