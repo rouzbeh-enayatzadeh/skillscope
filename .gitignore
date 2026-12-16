@@ -233,3 +233,6 @@ applications/
 
 # Files the Claude app saves into this folder
 Claude outputs/
+
+# Daily job agent: reports and history (personal data)
+daily_matches/

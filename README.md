@@ -46,6 +46,20 @@ Optional keys go in a `.env` file in the project folder (gitignored, never commi
     ADZUNA_APP_KEY=...
     LLM_PROVIDER=groq        # notebook 08 and the application drafts in the app
     GROQ_API_KEY=...
+    EMAIL_FROM=...           # daily job agent: Gmail address that sends the report
+    EMAIL_PASSWORD=...       # a Gmail app password (16 letters), not your normal password
+    EMAIL_SMTP=smtp.gmail.com
+
+### Daily job agent (optional)
+
+`scripts/daily_agent.py` collects new Adzuna postings, lets the LLM agent pick the best ones for a CV
+(the code checks that every recommended posting is real and new), compares skills with the CV and
+emails the report. It never applies to jobs. Reports and the CV saved by the app stay local (gitignored).
+
+    python scripts/daily_agent.py --test      # one run now, with the sample CV in examples/
+
+Schedule it once a day: on Windows with `run_daily_agent.bat` in Task Scheduler, on macOS / Linux with cron
+(`crontab -e`, e.g. `0 8 * * * cd /path/to/skillscope && .venv/bin/python scripts/daily_agent.py`).
 
 ## Project structure
 
@@ -59,6 +73,8 @@ Optional keys go in a `.env` file in the project folder (gitignored, never commi
 | `notebooks/06_adzuna_collect.ipynb` | Optional: Adzuna API collection |
 | `notebooks/07_job_clusters.ipynb` | Job profiles (clustering) and role label check |
 | `notebooks/08_job_agent.ipynb` | LLM job search agent and application drafts |
+| `scripts/` | Adzuna collection (`adzuna_daily.py`), daily job agent with email report (`daily_agent.py`, `daily_matches.py`) |
+| `examples/` | Fictional sample CVs for the notebooks, the app and the daily agent |
 | `src/` | Shared code: roles, skills, chunking, matching, salary model, Adzuna, LLM agent |
 | `models/` | Saved salary models used by the app |
 | `app/app.py` | Streamlit app |

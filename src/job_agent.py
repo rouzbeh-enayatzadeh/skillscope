@@ -515,7 +515,7 @@ class JobSearchAgent:
 
     def _remember_recommended(self, answer):
         """Job ids of the postings recommended in the final answer, in order (from their Adzuna links)."""
-        ids = re.findall(r"adzuna\.com/details/(\d+)", answer)
+        ids = re.findall(r"adzuna\.com/(?:details|land/ad)/(\d+)", answer)
         self.recommended = [i for i in dict.fromkeys(ids) if i in self.jobs]
 
     def draft_recommended(self, n=3, save_dir=None, notes="", pause=20):
