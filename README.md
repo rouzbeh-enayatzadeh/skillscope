@@ -17,6 +17,8 @@ What data & AI jobs really ask for, and what they pay: skill extraction, salary 
 | Median salary by role | ML/AI Engineer 182k > Data Scientist 162k > Data Engineer 144k > BI Analyst 122k > Data Analyst 110k |
 | Salary model, data jobs (test) | median error 23.9k vs 27.6k for a group-median baseline, R² (log) 0.57 vs 0.41 |
 | Salary ranges P10–P90 (test) | conformal calibration: coverage 71% → 81% (data jobs 61% → 75%), target 80% |
+| Job profiles (embeddings + K-Means, notebook 07) | 7 profiles; Data Engineer hides 3 sub-profiles, Data Scientist has none of its own; ≈ 1% of title-based role labels are wrong |
+| Job agent (notebook 08) | rules in code always held, rules only in the prompt broke; an LLM-as-judge flags cover-letter claims the CV does not support |
 | Skills linked to higher pay (data jobs) | machine learning +9.9%, python +7.1%, deep learning +6.0%, aws +3.5%; excel −3.7% |
 
 ## Data
@@ -46,6 +48,7 @@ Optional keys go in a `.env` file in the project folder (gitignored, never commi
     ADZUNA_APP_KEY=...
     LLM_PROVIDER=groq        # notebook 08 and the application drafts in the app
     GROQ_API_KEY=...
+    RAPIDAPI_KEY=...         # optional: scripts/jsearch_daily.py
     EMAIL_FROM=...           # daily job agent: Gmail address that sends the report
     EMAIL_PASSWORD=...       # a Gmail app password (16 letters), not your normal password
     EMAIL_SMTP=smtp.gmail.com
@@ -69,11 +72,11 @@ Schedule it once a day: on Windows with `run_daily_agent.bat` in Task Scheduler,
 | `notebooks/02_eda_gsearch.ipynb` | Second dataset, selection bias between the two sources |
 | `notebooks/03_skill_extraction.ipynb` | Skill dictionary, skill profile per role, evaluation |
 | `notebooks/04_embeddings.ipynb` | Chunking, embeddings, sanity checks, CV matching, skill gap |
-| `notebooks/05_salary_model.ipynb` | Baselines, CatBoost, ranges, SHAP, learning curve, saved models |
+| `notebooks/05_salary_model.ipynb` | Baselines, CatBoost, ranges with conformal calibration, SHAP, learning curve, saved models |
 | `notebooks/06_adzuna_collect.ipynb` | Optional: Adzuna API collection |
 | `notebooks/07_job_clusters.ipynb` | Job profiles (clustering) and role label check |
 | `notebooks/08_job_agent.ipynb` | LLM job search agent and application drafts |
-| `scripts/` | Adzuna collection (`adzuna_daily.py`), daily job agent with email report (`daily_agent.py`, `daily_matches.py`) |
+| `scripts/` | Adzuna collection (`adzuna_daily.py`), daily job agent with email report (`daily_agent.py`, `daily_matches.py`), optional JSearch collection (`jsearch_daily.py`, needs `RAPIDAPI_KEY`) |
 | `examples/` | Fictional sample CVs for the notebooks, the app and the daily agent |
 | `src/` | Shared code: roles, skills, chunking, matching, salary model, Adzuna, LLM agent |
 | `models/` | Saved salary models used by the app |
