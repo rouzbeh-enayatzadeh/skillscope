@@ -92,7 +92,7 @@ def file_downloads(c_pdf, c_word, c_text, content, name, job_id, is_markdown):
 def load_llm():
     """Chat model from src/llm_config.py (Groq by default, see LLM_PROVIDER in .env)."""
     from src.llm_config import create_chat_model
-    return create_chat_model(max_tokens=3000)
+    return create_chat_model(max_tokens=3000, reasoning_effort="low")
 
 
 @st.cache_resource

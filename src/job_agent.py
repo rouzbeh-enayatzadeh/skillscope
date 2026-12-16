@@ -77,6 +77,11 @@ STRICT RULES
   degrees, tools or achievements. If the posting asks for something the CV does not show, do not
   claim it (you may say the candidate is keen to learn it, once at most).
 - No placeholders or brackets. If the hiring manager's name is unknown, write "Dear Hiring Manager,".
+- Name and contact details: copy them exactly from the CV. If the CV has no name or no contact
+  details, leave those lines out. Never make up a name, email, phone number or link.
+- Do not add details to the CV's facts: no audiences, impact, frequency, team names or results that
+  the CV does not state (if the CV says "built KPI dashboards", do not write "dashboards used by
+  senior stakeholders").
 - Use the posting's own words for requirements the candidate really meets (helps ATS filters).
 - 250-320 words, 3-4 paragraphs, specific to this company and role, no clichés,
   ends with a call to action.
@@ -94,8 +99,8 @@ Job posting:
 Extra notes from the candidate: {notes}
 
 Format (plain text, nothing before or after):
-<Candidate full name>
-<contact line from the CV>
+<Candidate full name - only if it is in the CV>
+<contact line - only if it is in the CV>
 
 <today's date: {today}>
 
@@ -104,7 +109,20 @@ Dear Hiring Manager,
 <letter>
 
 Sincerely,
-<Candidate full name>"""
+<Candidate full name - only if it is in the CV>"""
+
+CHECK_PROMPT = """You check a cover letter against the candidate's CV.
+List every claim in the letter about the candidate (name, contact details, experience, tools,
+results, audiences, responsibilities) that the CV does not support. Ignore statements about the
+company or the job, and opinions or motivation ("I am excited", "I am eager to learn").
+Answer ONLY with a JSON list of short exact quotes from the letter,
+e.g. ["dashboards used by senior stakeholders"]. If every claim is supported, answer [].
+
+Candidate CV:
+{cv}
+
+Cover letter:
+{letter}"""
 
 CV_PROMPT = """Rewrite the candidate's CV so it fits ONE job posting and passes ATS filters
 (Applicant Tracking Systems that score a CV by the keywords of the posting). Write in English (US job).
@@ -226,6 +244,18 @@ def invoke_with_retry(model, messages, on_step=lambda text: None):
             time.sleep(seconds)
 
 
+def invoke_long(model, messages, on_step=lambda text: None, retry_tokens=6000):
+    """Call the model for a long answer (cover letter, CV). A reasoning model can spend the whole
+    max_tokens on thinking and stop before writing (finish_reason 'length', no visible text):
+    then ask once more with a higher token limit for this call only."""
+    message = invoke_with_retry(model, messages, on_step)
+    reason = str(message.response_metadata.get("finish_reason")).lower()
+    if reason == "length" and not message.text.strip():
+        on_step(f"🔁 the model used all its tokens for reasoning, retrying with max_tokens={retry_tokens}…")
+        message = invoke_with_retry(model.bind(max_tokens=retry_tokens), messages, on_step)
+    return message
+
+
 def final_text(message):
     """Final answer text. If the provider cut it (finish_reason 'length'), keep what was written."""
     from src.llm_config import response_text
@@ -235,7 +265,7 @@ def final_text(message):
         if message.text.strip():
             return message.text + "\n\n_(answer cut short by the model's length limit)_"
         raise ValueError("The model ran out of tokens before answering. "
-                         "Use create_chat_model(max_tokens=3000).")
+                         "Use create_chat_model(max_tokens=3000, reasoning_effort=\"low\").")
 
 
 def write_application(model, cv_text, title, company, location, salary, description, notes="",
@@ -245,7 +275,20 @@ def write_application(model, cv_text, title, company, location, salary, descript
     prompt = APPLICATION_PROMPT.format(
         today=date.today().strftime("%B %d, %Y"), cv=" ".join(str(cv_text).split()[:600]), title=title, company=company, location=location,
         salary=salary, description=str(description or "")[:6000], notes=notes or "none")
-    return final_text(invoke_with_retry(model, [{"role": "user", "content": prompt}], on_step))
+    return final_text(invoke_long(model, [{"role": "user", "content": prompt}], on_step))
+
+
+def check_letter(model, cv_text, letter, on_step=lambda text: None):
+    """Second model call (LLM-as-judge): claims in the letter that the CV does not support.
+    Returns a list of quotes ([] = all supported), or None if the check itself failed."""
+    prompt = CHECK_PROMPT.format(cv=" ".join(str(cv_text).split()[:600]), letter=letter)
+    try:
+        raw = final_text(invoke_long(model, [{"role": "user", "content": prompt}], on_step))
+        found = re.search(r"\[.*\]", raw, flags=re.S)
+        claims = json.loads(found.group(0)) if found else None
+        return [str(c) for c in claims] if isinstance(claims, list) else None
+    except Exception:                      # the check is a help, never a reason to lose the draft
+        return None
 
 
 def ats_check(job_text, cv_text):
@@ -267,7 +310,7 @@ def write_tailored_cv(model, cv_text, title, company, description, on_step=lambd
         cv=" ".join(str(cv_text).split()[:900]), title=title, company=company,
         description=str(description or "")[:5000],
         keywords=", ".join(matched) or "none found", missing=", ".join(missing) or "none")
-    return final_text(invoke_with_retry(model, [{"role": "user", "content": prompt}], on_step))
+    return final_text(invoke_long(model, [{"role": "user", "content": prompt}], on_step))
 
 
 def split_cv_and_changes(markdown):
@@ -512,6 +555,13 @@ class JobSearchAgent:
         text = write_application(self.model, self.cv_text, r.title, r.company, r.location,
                                  self._salary_text(r), job_description or str(r.description), notes,
                                  on_step=self.on_step)
+        self.on_step("🔍 checking the letter against the CV…")
+        issues = check_letter(self.model, self.cv_text, text, self.on_step)
+        if issues:
+            text += ("\n\n---\n**⚠️ Check before sending – not supported by your CV:**\n"
+                     + "\n".join(f"- {c}" for c in issues))
+        elif issues is None:
+            text += "\n\n---\n_(automatic check against the CV was not available: check the facts by hand)_"
         link = f"https://www.adzuna.com/details/{r.adzuna_id}"
         text = f"# {r.title} · {r.company}\n\n{r.location} · {self._salary_text(r)} · [posting]({link})\n\n{text}"
 

@@ -1,0 +1,17 @@
+Junior Data Scientist
+
+Recent graduate of a 4-month data science bootcamp with a background in economics.
+
+Skills: Python, pandas, NumPy, scikit-learn, SQL, Tableau, statistics, hypothesis testing,
+A/B testing, regression and classification models, XGBoost, Git, Jupyter.
+
+Projects:
+- Built a churn prediction model for a telecom dataset with scikit-learn and XGBoost,
+  tuned with cross-validation and explained with SHAP values.
+- Analysed an online shop A/B test in Python and presented the results to stakeholders
+  in a Tableau dashboard.
+- Classified customer reviews by topic using sentence embeddings and logistic regression.
+
+Experience:
+Business Analyst Intern, retail company (6 months): wrote SQL queries for weekly sales
+reports, cleaned data in Excel and pandas, and built KPI dashboards.

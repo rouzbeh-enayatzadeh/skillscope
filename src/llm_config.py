@@ -25,9 +25,13 @@ PROVIDERS = {
 
 
 def create_chat_model(
-    *, temperature: float = 0, max_tokens: int = 1024
+    *, temperature: float = 0, max_tokens: int = 1024, reasoning_effort: str | None = None
 ) -> BaseChatModel:
-    """Select only the requested provider and its own key, without API calls."""
+    """Select only the requested provider and its own key, without API calls.
+
+    reasoning_effort ("low", "medium", "high"; Groq only): how much the reasoning model
+    (gpt-oss) thinks before answering. Reasoning tokens count against max_tokens, so long
+    answers such as cover letters need "low", or the answer is cut off (finish_reason "length")."""
     name = os.getenv("LLM_PROVIDER", "groq").strip().lower()
     if name not in PROVIDERS:
         raise ValueError(f"LLM_PROVIDER must be one of: {', '.join(PROVIDERS)}")
@@ -48,6 +52,8 @@ def create_chat_model(
         }
     elif name == "google":
         options = {"vertexai": False}
+    elif name == "groq" and reasoning_effort:
+        options = {"reasoning_effort": reasoning_effort}
     return init_chat_model(
         model=model,
         model_provider=adapter,
