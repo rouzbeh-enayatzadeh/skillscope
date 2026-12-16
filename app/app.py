@@ -5,12 +5,13 @@ Run from the project folder (skillscope/):
     streamlit run app/app.py
 
 Tabs
-1. Salary      – salary range for a profile, why (SHAP), and "what if I learn X?"
-2. Your CV     – upload or paste a CV -> best matching postings, skill gap, your salary range
-3. Market      – skills per role, salary per role, job profiles (clusters from notebook 07)
+1. Market      – skills per role, salary per role
+2. Salary      – salary range for a profile, why (SHAP), and "what if I learn X?"
+3. Your CV     – upload or paste a CV -> open postings that match, skill gap, adapted CV + cover letter
 
 Everything heavy (models, embeddings, skills per posting) is loaded once and cached.
 """
+import json
 import sys
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from src.fetch_posting import fetch_description  # noqa: E402
 from src.job_agent import ats_check, split_cv_and_changes, write_application, write_tailored_cv  # noqa: E402
 
 DATA = ROOT / "data" / "processed"
+SHOW_CLUSTERS = False   # Market tab: "Hidden job profiles" table (notebook 07). True = show it again
 MODELS = ROOT / "models"
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"   # same model as notebook 04
 
@@ -60,6 +62,7 @@ def fill_description(job_id, url):
     text, info = fetch_description(url)
     if text:
         st.session_state[f"desc_{job_id}"] = text
+        st.session_state[f"full_{job_id}"] = text
         st.session_state[f"fetchmsg_{job_id}"] = (True, f"Read {len(text):,} characters from {info}. "
                                                          "Check it and edit if needed.")
     else:
@@ -152,6 +155,133 @@ def embed_postings(df):
     return np.stack([cache[i] for i in ids])
 
 
+def saved_file_key():
+    """The saved posting files (Adzuna + company career pages + JSearch) and when they last changed."""
+    paths = ([f for f in adzuna.saved_files(ROOT) if f.parent.name == "adzuna"]
+             + sorted((ROOT / "data" / "raw" / "greenhouse").glob("*.csv"))   # company career pages
+             + sorted((ROOT / "data" / "raw" / "jsearch").glob("*.csv")))     # JSearch (Google for Jobs)
+    return tuple((str(f), f.stat().st_mtime) for f in paths)
+
+
+FROM_CV = "From my CV"
+
+
+def guess_level(cv_text):
+    """Seniority read from the CV: words in the first lines (title), else years of experience."""
+    import re
+    t = cv_text.lower()
+    head = t[:300]
+    if re.search(r"\b(principal|lead|staff)\b", head):
+        return "Lead/Principal"
+    if re.search(r"\bsenior\b|\bsr\.", head):
+        return "Senior"
+    if re.search(r"\b(junior|jr\.|intern|internship|graduate|entry[- ]level|trainee)\b", head):
+        return "Junior"
+    years = [int(y) for y in re.findall(r"\b(\d{1,2})\+?\s*(?:years|yrs)", t) if int(y) < 45]
+    if years:
+        y = max(years)
+        return "Junior" if y < 3 else "Mid-Senior" if y < 7 else "Senior"
+    return "Junior"                                   # no title and no years: most often a recent graduate
+
+
+# --- Daily email settings, saved for scripts/daily_agent.py -----------------------------
+PROFILE_FILE = ROOT / "data" / "agent_profile.json"
+PROFILE_CV = ROOT / "data" / "agent_cv.txt"
+EMAIL_RE = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+
+
+def load_profile():
+    try:
+        return json.loads(PROFILE_FILE.read_text(encoding="utf-8")) if PROFILE_FILE.exists() else {}
+    except (ValueError, OSError):
+        return {}
+
+
+def daily_email_box(cv_text, level, state, roles, target):
+    """Turn the daily job email on or off for this CV. Nothing is emailed from here: the daily agent
+    (run_daily_agent.bat, every morning) reads data/agent_profile.json and does the search and the email."""
+    import re
+    from datetime import date
+    prof = load_profile()
+    on = bool(prof.get("enabled"))
+    found = re.search(EMAIL_RE, cv_text)
+    saved_cv = PROFILE_CV.read_text(encoding="utf-8") if PROFILE_CV.exists() else ""
+    other_cv = on and cv_text.strip() != saved_cv.strip()        # a different CV than the one the agent uses
+    if other_cv and found:
+        # The daily email is on and a new CV with an email was uploaded: from now on the agent uses this CV
+        # and sends to the address written in it (one click below turns it off).
+        prof.update({"email": found.group(0), "level": level, "state": state, "roles": list(roles),
+                     "saved_on": date.today().isoformat()})
+        if not prof.get("custom_request"):
+            where = f"in {state} or remote" if state != "NO_STATE" else "anywhere in the US or remote"
+            prof["request"] = (f"Find new {', '.join(roles) if roles else target} jobs that fit my CV, {where}, "
+                               "with a published salary. Recommend the 3 best and explain in one sentence why "
+                               "each one fits me.")
+        PROFILE_CV.write_text(cv_text, encoding="utf-8")
+        PROFILE_FILE.write_text(json.dumps(prof, indent=2), encoding="utf-8")
+        st.toast(f"Daily email now uses this CV and goes to {found.group(0)}")
+        other_cv = False
+    title = ("📬 Daily job email: **ON**" if on else "📬 Get the best new postings for this CV by email every day")
+    with st.expander(title, expanded=not on or other_cv):     # open until it is on, or when the CV changed
+        if on:
+            st.success(f"Every morning the agent emails **{prof.get('email')}** the best new postings "
+                       f"(level {prof.get('level')}, state {STATE_LABEL.get(prof.get('state'), prof.get('state'))}"
+                       f"{', roles: ' + ', '.join(prof['roles']) if prof.get('roles') else ''}). "
+                       f"Settings saved on {prof.get('saved_on')}.")
+        if other_cv:                                              # new CV without any email in it
+            st.info("This CV has no email address. To use it for the daily email, type your address below, "
+                    "tick the box and press **💾 Save changes**.")
+        st.caption("The daily agent searches the new postings for this CV with the filters on the right (level, "
+                   "state, roles) and emails you the best ones. It never applies for you. Your CV and email are "
+                   "saved only on this computer (data/agent_cv.txt, data/agent_profile.json).")
+        mail = st.text_input("📧 Your email (read from your CV)" if found else "📧 Your email",
+                             value=(found.group(0) if found else prof.get("email", "")),   # the CV's email first
+                             key=f"daily_mail_{found.group(0) if found else ''}",   # follows a corrected CV
+                             placeholder="No email found in your CV: type it here",
+                             help="Read from your CV if it has one. Check that it is really your address.")
+        where = f"in {state} or remote" if state != "NO_STATE" else "anywhere in the US or remote"
+        what = ", ".join(roles) if roles else target          # no role chosen: "data jobs"
+        default_req = (f"Find new {what} jobs that fit my CV, {where}, with a published salary. Recommend the 3 best "
+                       "and explain in one sentence why each one fits me.")
+        req = st.text_area("What should the agent look for? (optional: leave empty to use your filters)",
+                           value=prof.get("request", "") if prof.get("custom_request") else "",
+                           placeholder=default_req, key="daily_request", height=90)
+        agree = st.checkbox("Yes, email me the best new postings every day at this address", key="daily_ok",
+                            value=on)
+        valid = bool(re.fullmatch(EMAIL_RE, mail.strip()))
+        if mail and not valid:
+            st.warning("That doesn't look like an email address.")
+        b1, b2 = st.columns(2)
+        if b1.button("💾 Save and turn on" if not on else "💾 Save changes", type="primary",
+                     disabled=not (agree and valid), key="daily_save"):
+            PROFILE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            PROFILE_CV.write_text(cv_text, encoding="utf-8")
+            PROFILE_FILE.write_text(json.dumps({
+                "enabled": True, "email": mail.strip(), "level": level, "state": state, "roles": list(roles),
+                "request": req.strip() or default_req, "custom_request": bool(req.strip()),
+                "saved_on": date.today().isoformat()}, indent=2), encoding="utf-8")
+            st.success(f"Saved. From tomorrow morning the agent will email {mail.strip()} the best new postings.")
+        if on and b2.button("⏸️ Turn off the daily email", key="daily_off"):
+            prof["enabled"] = False
+            PROFILE_FILE.write_text(json.dumps(prof, indent=2), encoding="utf-8")
+            st.info("Turned off. The daily script keeps collecting postings, but sends no email.")
+
+
+@st.cache_data(show_spinner="Reading the Adzuna postings you collected…")
+def load_market_adzuna(file_key):
+    """All collected 2026 postings for the Market tab: role, posted salary and skills (full dictionary)."""
+    df = adzuna.load_saved([Path(f) for f, _ in file_key], max_days_old=3650)   # all collected, not only 30 days
+    if df.empty:
+        return pd.DataFrame(columns=["job_id", "role", "salary", "skills"])
+    df = adzuna.prepare(df)
+    posted = df["salary_type"] == "posted"
+    mid = (df["salary_min"] + df["salary_max"].fillna(df["salary_min"])) / 2
+    salary = mid.where(posted & mid.between(20_000, 600_000))          # yearly, published by the employer
+    text = df["title"].fillna("") + ". " + df["description"].fillna("")
+    return pd.DataFrame({"job_id": df["adzuna_id"].astype(str), "role": df["title"].map(role_family),
+                         "salary": salary, "skills": [set(extract_skills(t)) for t in text]})
+
+
 @st.cache_resource(show_spinner="Preparing saved Adzuna postings (the first time this can take a few minutes)…")
 def load_saved_jobs(file_key):
     """Postings saved by the daily script, published in the last 30 days. file_key changes when files change."""
@@ -235,28 +365,32 @@ def show_range(r, label="Estimated yearly salary"):
 
 
 def read_cv(uploaded):
+    import io
+    data = uploaded.getvalue()                    # getvalue, not read: the app reruns on every click
     if uploaded.name.lower().endswith(".pdf"):
         from pypdf import PdfReader
-        return "\n".join(page.extract_text() or "" for page in PdfReader(uploaded).pages)
-    return uploaded.read().decode("utf-8", errors="ignore")
+        return "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages)
+    return data.decode("utf-8", errors="ignore")
 
 
 # ----------------------------------------------------------------------------
 # Page
 # ----------------------------------------------------------------------------
 st.title("📊 Skillscope")
-st.caption("What the US data job market asks for, what it pays, and where your profile fits.")
+st.markdown("**Find the US data jobs that fit your CV — and get your application ready.**  \n"
+            "<span style='color:gray'>Skills each role asks for · what it pays · open postings matched to your CV · "
+            "a daily job agent that emails you the best ones.</span>", unsafe_allow_html=True)
 
 with st.sidebar:
-    st.header("About the data")
+    st.header("How to use it")
     st.markdown(
-        "- **LinkedIn 2023–24**: 2,874 US data / AI postings (skills, matching) and 35,910 postings with "
-        "salary (all jobs, to train the salary model).\n"
-        "- **Adzuna API 2026**: about 1,100 data postings with an employer-published salary.\n"
-        "- Salary model: CatBoost on log(salary). Typical error on data jobs ≈ **22k** (median), "
-        "the P10–P90 range contains the real salary for about **7 in 10** postings.\n"
-        "- Skill effects are **associations** learned from postings, not guarantees."
+        "1. **📈 Market**: what each role asks for and pays (LinkedIn 2023–24 or Adzuna 2026).\n"
+        "2. **💰 Salary**: what a profile like yours earns, and which skills move it.\n"
+        "3. **📄 Your CV**: upload your CV, see the open postings that fit you and the skills you miss, "
+        "get an adapted CV and a cover letter, and turn on the daily email.\n"
+        "4. **📬 Daily report**: the postings the daily agent emailed you."
     )
+    st.caption("Nothing is ever sent to an employer: you review everything and apply yourself.")
 
 try:
     predictor = load_predictor()
@@ -265,10 +399,10 @@ except Exception as e:  # models missing -> clear message instead of a stack tra
     st.stop()
 MODEL_SKILLS = predictor.meta["skills"]
 
-tab_salary, tab_cv, tab_market = st.tabs(["💰 Salary", "📄 Your CV", "📈 Market"])
+tab_market, tab_salary, tab_cv, tab_sent = st.tabs(["📈 Market", "💰 Salary", "📄 Your CV", "📬 Daily report"])
 
 # ============================================================================
-# Tab 1 – Salary estimator
+# Tab 3 – Salary estimator
 # ============================================================================
 with tab_salary:
     left, right = st.columns([1, 2], gap="large")
@@ -312,29 +446,41 @@ with tab_salary:
                    "a skill can stand for a type of company or job.")
 
 # ============================================================================
-# Tab 2 – Your CV
+# Tab 1 – Your CV
 # ============================================================================
 with tab_cv:
     st.subheader("Upload or paste your CV")
     c1, c2 = st.columns([2, 1], gap="large")
     with c1:
         uploaded = st.file_uploader("CV as PDF or TXT", type=["pdf", "txt"])
-        pasted = st.text_area("…or paste the text", height=150,
-                              placeholder="Junior Data Scientist. Python, pandas, SQL, scikit-learn, Tableau…")
+        if uploaded:
+            pasted = read_cv(uploaded)
+        else:
+            pasted = st.text_area("…or paste the text", height=150,
+                                  placeholder="Junior Data Scientist. Python, pandas, SQL, scikit-learn, Tableau…")
     with c2:
-        cv_level = st.selectbox("Your level", LEVELS, index=1, key="cv_level")
+        level_choice = st.selectbox("Your level", [FROM_CV] + LEVELS, index=0, key="cv_level",
+                                    help="Leave it on 'From my CV': the level is read from your CV.")
         cv_state = st.selectbox("Your state", STATES, key="cv_state", format_func=lambda s: STATE_LABEL.get(s, s))
         role_filter = st.multiselect("Only these roles (optional)", ROLES, key="cv_roles")
-        only_posted = st.checkbox("Only postings with a published salary", value=True,
+        only_posted = st.checkbox("Only postings with a published salary", value=False,
                                   help="Hide postings without salary or with a salary estimated by Adzuna.")
         use_live = st.checkbox("Search live on Adzuna", value=True,
                                help="One API call per search (50 postings published now). Results are cached "
                                     "for 1 hour and saved to data/raw/adzuna_live/.")
 
-    cv_text = read_cv(uploaded) if uploaded else pasted
-    if not cv_text or len(cv_text.split()) < 15:
+    cv_text = pasted                                             # the text of the uploaded CV, or the pasted one
+    cv_level = guess_level(cv_text or "") if level_choice == FROM_CV else level_choice
+    if uploaded and len((cv_text or "").split()) < 15:
+        st.warning(f"Could not read the text of **{uploaded.name}**. It is probably an image or a scan "
+                   "(for example a CV exported as a picture). Upload a PDF with selectable text, "
+                   "or remove the file (✕ next to its name) and paste the text of your CV.")
+    elif not cv_text or len(cv_text.split()) < 15:
         st.info("Add a CV (at least a few lines) to see matching jobs.")
     else:
+        # --- Daily email, right under the CV: email read from the CV, turn the daily agent on or off ----------
+        daily_email_box(cv_text, cv_level, cv_state, role_filter, "data")
+
         with st.spinner("Reading your CV…"):
             model, tok = load_embedder()
             encode = lambda texts: model.encode(texts, normalize_embeddings=True, convert_to_numpy=True)  # noqa: E731
@@ -357,277 +503,319 @@ with tab_cv:
 
         else:
             # --- Your profile in numbers ---------------------------------------------------
-            st.markdown("### Your profile")
-            p1, p2 = st.columns([1, 2], gap="large")
-            with p1:
-                st.markdown("**Skills found in your CV**")
-                st.write(", ".join(sorted(cv_skills_raw)) or "none from our dictionary")
-                target = top10["role"].mode().iloc[0] if top10["role"].ne("Other").any() else "Data Analyst"
-                target = st.selectbox("Target role", ROLES, index=ROLES.index(target) if target in ROLES else 0,
-                                      help="Suggested: the most common role among your best matches.")
-            with p2:
-                cv_profile = {"title": target, "role": target, "level": cv_level, "state": cv_state,
-                              "skills": sorted(cv_skills_raw & set(MODEL_SKILLS))}
-                show_range(predictor.predict_range(cv_profile), f"Estimated salary as {target} ({cv_level})")
+            with st.expander("👤 Your profile", expanded=True):
+                p1, p2 = st.columns([1, 2], gap="large")
+                with p1:
+                    st.markdown(f"**Level:** {cv_level}" + (" (read from your CV)" if level_choice == FROM_CV else ""))
+                    st.markdown("**Skills found in your CV**")
+                    st.write(", ".join(sorted(cv_skills_raw)) or "none from our dictionary")
+                    target = top10["role"].mode().iloc[0] if top10["role"].ne("Other").any() else "Data Analyst"
+                    target = st.selectbox("Target role", ROLES, index=ROLES.index(target) if target in ROLES else 0,
+                                          help="Suggested: the most common role among your best matches.")
+                with p2:
+                    cv_profile = {"title": target, "role": target, "level": cv_level, "state": cv_state,
+                                  "skills": sorted(cv_skills_raw & set(MODEL_SKILLS))}
+                    show_range(predictor.predict_range(cv_profile), f"Estimated salary as {target} ({cv_level})")
 
             # --- Open positions -------------------------------------------------------------
-            st.markdown("### Open positions for you")
             live, err = (live_jobs(adzuna.ROLE_QUERY[target], None if cv_state == "NO_STATE" else cv_state)
                          if use_live else (pd.DataFrame(), None))
             if err:
                 st.warning(f"Live search not available: {err}. Showing saved postings only.")
-            file_key = tuple((str(f), f.stat().st_mtime) for f in adzuna.saved_files(ROOT)
-                             if f.parent.name == "adzuna")
+            file_key = saved_file_key()
             saved, saved_emb = load_saved_jobs(file_key)
             live_emb = embed_postings(live)
 
             pool = pd.concat([live.assign(score=live_emb @ cv_vec) if len(live) else live,
                               saved.assign(score=saved_emb @ cv_vec) if len(saved) else saved],
                              ignore_index=True)
-            if pool.empty:
-                st.info("No open postings found. Run the daily Adzuna script or check the API keys in .env.")
-            else:
+            n_found = len(pool)
+            if n_found:
                 pool = pool.drop_duplicates("adzuna_id", keep="first")      # live first: freshest info wins
                 pool = pool[pool["level"].isin(levels)]
                 if only_posted:
                     pool = pool[pool["salary_type"] == "posted"]
                 if role_filter:
                     pool = pool[pool["role"].isin(role_filter)]
-                n_show = st.slider("How many postings", 5, 25, 10, key="n_open")
-                shown = (pool.sort_values("score", ascending=False)
-                             .drop_duplicates("company").head(n_show))
-                st.caption(f"{int((pool['found_by'] == 'live').sum())} found live now + "
-                           f"{int((pool['found_by'] == 'saved').sum())} saved postings published in the last 30 days. "
-                           "Ranked by meaning against your CV (Adzuna gives a 500-character snippet per posting). "
-                           "Max one posting per company.")
-                # Full descriptions (read from the links on request) make the skill check much better
-                n_full = sum(bool(st.session_state.get(f"desc_{j}", "").strip()) for j in shown["adzuna_id"])
-                if st.button(f"🔍 Read the full descriptions of these {len(shown)} postings to see the skills I'm missing",
-                             key="fetch_all", disabled=n_full == len(shown)):
-                    bar = st.progress(0.0, text="Reading the postings…")
-                    failed = 0
-                    for i, r in enumerate(shown.itertuples(), start=1):
-                        if not st.session_state.get(f"desc_{r.adzuna_id}", "").strip():
-                            text, _ = fetch_description(r.url)
-                            if text:
-                                st.session_state[f"desc_{r.adzuna_id}"] = text
+                if cv_state != "NO_STATE":                                    # your state + remote / no state given
+                    pool = pool[pool["state"].isin([cv_state, "NO_STATE"])]
+            if not n_found:
+                st.info("No open postings found. Run the daily Adzuna script or check the API keys in .env.")
+            elif pool.empty:
+                st.warning("No open postings match these filters. Try another state, level or role, "
+                           "or untick 'Only postings with a published salary'.")
+            else:
+                with st.expander("💼 Open positions for you", expanded=True):
+                    n_show = st.slider("How many postings", 5, 25, 10, key="n_open")
+                    shown = (pool.sort_values("score", ascending=False)
+                                 .drop_duplicates("company").head(n_show))
+                    st.caption(f"The {len(shown)} closest to your CV among {len(pool):,} open postings "
+                               "(one per company).")
+                    # Adzuna gives a 500-character snippet: read the full description of each posting shown
+                    # (once per posting, robots.txt respected). Sites that block it keep the snippet.
+                    todo = [r for r in shown.itertuples() if isinstance(r.url, str)
+                            and not st.session_state.get(f"full_{r.adzuna_id}")
+                            and not st.session_state.get(f"tried_{r.adzuna_id}")]
+                    if todo:
+                        from concurrent.futures import ThreadPoolExecutor
+                        with st.spinner(f"Reading the full job descriptions ({len(todo)})…"):
+                            # a few pages at the same time instead of one after the other: ~4x faster
+                            with ThreadPoolExecutor(max_workers=4) as pool_ex:
+                                results = list(pool_ex.map(lambda r: fetch_description(r.url)[0], todo))
+                            for r, text in zip(todo, results):
+                                st.session_state[f"tried_{r.adzuna_id}"] = True
+                                if text:
+                                    st.session_state[f"full_{r.adzuna_id}"] = text
+
+                    missing_count, have_count = {}, {}
+                    for i, r in enumerate(shown.itertuples()):
+                        job_txt = (st.session_state.get(f"full_{r.adzuna_id}")
+                                   or st.session_state.get(f"desc_{r.adzuna_id}", "")).strip()
+                        from_full = bool(job_txt)
+                        job_sk = set(extract_skills(f"{r.title} {job_txt or r.description}"))
+                        have_sk, miss_sk = sorted(job_sk & cv_skills), sorted(job_sk - cv_skills)
+                        for sk in miss_sk:
+                            missing_count[sk] = missing_count.get(sk, 0) + 1
+                        for sk in have_sk:
+                            have_count[sk] = have_count.get(sk, 0) + 1
+                        status = "🟢 Live now" if r.found_by == "live" else f"🕓 Saved on {r.collected_on}"
+                        if str(r.adzuna_id).startswith(("gh-", "lv-")):
+                            status += " · from the company's careers page (full description)"
+                        elif str(r.adzuna_id).startswith("js-") and isinstance(r.category, str):
+                            status += f" · published on {r.category} (via JSearch, full description)"
+                        posted = f"posted {int(r.days_old)} days ago" if pd.notna(r.days_old) else ""
+                        with st.container(border=True):
+                            a, b = st.columns([3, 1])
+                            a.markdown(f"**{r.title}** · {r.company}")
+                            a.caption(" · ".join(x for x in [status, posted, str(r.location), r.role, r.level,
+                                                              f"match {r.score:.2f}"] if x and x != "nan"))
+                            if isinstance(r.url, str):
+                                a.markdown(f"[Open the posting and apply ↗]({r.url})")
+                            if r.salary_type in ("posted", "estimated"):
+                                mid = (r.salary_min + r.salary_max) / 2
+                                label = "Posted salary" if r.salary_type == "posted" else "Adzuna estimate"
+                                b.metric(label, money(mid),
+                                         help=f"{money(r.salary_min)} – {money(r.salary_max)}" if r.salary_min != r.salary_max else None)
                             else:
-                                failed += 1
-                        bar.progress(i / len(shown), text=f"Reading the postings… {i}/{len(shown)}")
-                    bar.empty()
-                    n_full = sum(bool(st.session_state.get(f"desc_{j}", "").strip()) for j in shown["adzuna_id"])
-                    if failed:
-                        st.caption(f"{failed} sites did not allow automatic reading: for those the snippet is used.")
+                                jr = predictor.predict_range({"title": r.title, "role": r.role, "level": r.level,
+                                                              "state": r.state, "skills": sorted(
+                                                                  set(extract_skills(str(r.description))) & set(MODEL_SKILLS))})
+                                b.metric("Model estimate", money(jr["p50"]),
+                                         help=f"No salary in the posting. P10–P90: {money(jr['p10'])} – {money(jr['p90'])}")
+                            if job_sk:
+                                a.markdown(("✅ **You have:** " + ", ".join(have_sk) if have_sk else "✅ **You have:** –")
+                                           + "  \n" + ("❌ **You're missing:** " + ", ".join(miss_sk) if miss_sk
+                                                       else "🎉 **You have every skill it mentions**"))
+                            if from_full and a.toggle("Show the job description", key=f"showdesc_{r.adzuna_id}"):
+                                st.write(job_txt)
 
-                missing_count, have_count = {}, {}
-                for r in shown.itertuples():
-                    job_txt = st.session_state.get(f"desc_{r.adzuna_id}", "").strip()
-                    from_full = bool(job_txt)
-                    job_sk = set(extract_skills(f"{r.title} {job_txt or r.description}"))
-                    have_sk, miss_sk = sorted(job_sk & cv_skills), sorted(job_sk - cv_skills)
-                    for sk in miss_sk:
-                        missing_count[sk] = missing_count.get(sk, 0) + 1
-                    for sk in have_sk:
-                        have_count[sk] = have_count.get(sk, 0) + 1
-                    status = "🟢 Live now" if r.found_by == "live" else f"🕓 Saved on {r.collected_on}"
-                    posted = f"posted {int(r.days_old)} days ago" if pd.notna(r.days_old) else ""
-                    with st.container(border=True):
-                        a, b = st.columns([3, 1])
-                        a.markdown(f"**{r.title}** · {r.company}")
-                        a.caption(" · ".join(x for x in [status, posted, str(r.location), r.role, r.level,
-                                                          f"match {r.score:.2f}"] if x and x != "nan"))
-                        if isinstance(r.url, str):
-                            a.markdown(f"[Open the posting and apply ↗]({r.url})")
-                        if r.salary_type in ("posted", "estimated"):
-                            mid = (r.salary_min + r.salary_max) / 2
-                            label = "Posted salary" if r.salary_type == "posted" else "Adzuna estimate"
-                            b.metric(label, money(mid),
-                                     help=f"{money(r.salary_min)} – {money(r.salary_max)}" if r.salary_min != r.salary_max else None)
-                        else:
-                            jr = predictor.predict_range({"title": r.title, "role": r.role, "level": r.level,
-                                                          "state": r.state, "skills": sorted(
-                                                              set(extract_skills(str(r.description))) & set(MODEL_SKILLS))})
-                            b.metric("Model estimate", money(jr["p50"]),
-                                     help=f"No salary in the posting. P10–P90: {money(jr['p10'])} – {money(jr['p90'])}")
-                        if job_sk:
-                            a.markdown(("✅ **You have:** " + ", ".join(have_sk) if have_sk else "✅ **You have:** –")
-                                       + "  \n" + ("❌ **You're missing:** " + ", ".join(miss_sk) if miss_sk
-                                                   else "🎉 **You have every skill it mentions**"))
-                        a.caption("Skills read from the full description" if from_full else
-                                  "Skills read from the 500-character snippet only (use 🔍 above for the full description)")
-                        with a.expander("Description (full)" if from_full else "Description (snippet)"):
-                            st.write(job_txt if from_full else str(r.description))
+                            # --- Application for THIS posting (human in the loop: nothing is sent) ---
+                            draft_key, cv_key = f"draft_{r.adzuna_id}", f"cv_{r.adzuna_id}"
+                            slug = f"{str(r.company)[:30]}_{r.adzuna_id}".replace(" ", "_").replace("/", "-")
+                            if a.toggle("✍️ Prepare my application: adapted CV + cover letter", key=f"prep_{r.adzuna_id}",
+                                        value=draft_key in st.session_state or cv_key in st.session_state):
+                                if f"desc_{r.adzuna_id}" not in st.session_state and st.session_state.get(f"full_{r.adzuna_id}"):
+                                    st.session_state[f"desc_{r.adzuna_id}"] = st.session_state[f"full_{r.adzuna_id}"]
+                                msg_key = f"fetchmsg_{r.adzuna_id}"
+                                st.button("🔗 Read the full description from the link", key=f"fetch_{r.adzuna_id}",
+                                          on_click=fill_description, args=(r.adzuna_id, r.url))
+                                if msg_key in st.session_state:
+                                    ok, msg = st.session_state[msg_key]
+                                    (st.success if ok else st.warning)(msg)
+                                full = st.text_area(
+                                    "Full job description (read from the link, or paste it yourself)",
+                                    key=f"desc_{r.adzuna_id}", height=160,
+                                    placeholder="Empty = it will try to read the link when you click the blue button. "
+                                                "If the site blocks it, open the posting and paste the description.")
+                                notes = st.text_input("Anything to stress or avoid in the letter? (optional)",
+                                                      key=f"notes_{r.adzuna_id}",
+                                                      placeholder="e.g. mention my bootcamp project, I can relocate")
+                                description = full.strip() or str(r.description)
+                                make_both = st.button("✨ Adapt my CV and write my cover letter",
+                                                      key=f"both_{r.adzuna_id}", type="primary", width="stretch")
+                                c1, c2 = st.columns(2)
+                                make_cv = c1.button("Only the CV", key=f"cvbtn_{r.adzuna_id}", width="stretch") or make_both
+                                make_letter = c2.button("Only the letter", key=f"btn_{r.adzuna_id}",
+                                                        width="stretch") or make_both
+                                if (make_cv or make_letter) and not full.strip():
+                                    with st.spinner("Reading the full description from the link…"):
+                                        fetched, why = fetch_description(r.url)
+                                    if fetched:
+                                        description = fetched
+                                        st.caption(f"Using the full description from {why}.")
+                                    else:
+                                        st.caption(f"Could not read the link ({why}): using the Adzuna snippet. "
+                                                   "Paste the description for a better result.")
+                                if make_cv:
+                                    with st.spinner("1/2 · Adapting your CV to this job and to ATS filters…"
+                                                    if make_both else "Adapting your CV to this job and to ATS filters…"):
+                                        try:
+                                            st.session_state[cv_key] = write_tailored_cv(
+                                                load_llm(), cv_text, r.title, r.company, description)
+                                            st.session_state[f"ats_{r.adzuna_id}"] = f"{r.title} {description}"
+                                        except Exception as e:
+                                            st.error(f"Could not write the CV: {e}. Check LLM_PROVIDER and the API "
+                                                     "key in .env, or wait a minute (free-plan limit).")
+                                if make_letter:
+                                    salary_txt = (f"{money(r.salary_min)} – {money(r.salary_max)}"
+                                                  if r.salary_type == "posted" else "not published")
+                                    with st.spinner("2/2 · Writing your cover letter…" if make_both
+                                                    else "Writing your cover letter…"):
+                                        try:
+                                            st.session_state[draft_key] = write_application(
+                                                load_llm(), cv_text, r.title, r.company, r.location, salary_txt,
+                                                description, notes)
+                                        except Exception as e:
+                                            st.error(f"Could not write the letter: {e}. Check LLM_PROVIDER and the "
+                                                     "API key in .env, or wait a minute (free-plan limit).")
 
-                        # --- Application for THIS posting (human in the loop: nothing is sent) ---
-                        draft_key, cv_key = f"draft_{r.adzuna_id}", f"cv_{r.adzuna_id}"
-                        slug = f"{str(r.company)[:30]}_{r.adzuna_id}".replace(" ", "_").replace("/", "-")
-                        with a.expander("✍️ Prepare my application: adapted CV + cover letter",
-                                        expanded=draft_key in st.session_state or cv_key in st.session_state):
-                            msg_key = f"fetchmsg_{r.adzuna_id}"
-                            st.button("🔗 Read the full description from the link", key=f"fetch_{r.adzuna_id}",
-                                      on_click=fill_description, args=(r.adzuna_id, r.url))
-                            if msg_key in st.session_state:
-                                ok, msg = st.session_state[msg_key]
-                                (st.success if ok else st.warning)(msg)
-                            full = st.text_area(
-                                "Full job description (read from the link, or paste it yourself)",
-                                key=f"desc_{r.adzuna_id}", height=160,
-                                placeholder="Empty = it will try to read the link when you click the blue button. "
-                                            "If the site blocks it, open the posting and paste the description.")
-                            notes = st.text_input("Anything to stress or avoid in the letter? (optional)",
-                                                  key=f"notes_{r.adzuna_id}",
-                                                  placeholder="e.g. mention my bootcamp project, I can relocate")
-                            description = full.strip() or str(r.description)
-                            make_both = st.button("✨ Adapt my CV and write my cover letter",
-                                                  key=f"both_{r.adzuna_id}", type="primary", width="stretch")
-                            c1, c2 = st.columns(2)
-                            make_cv = c1.button("Only the CV", key=f"cvbtn_{r.adzuna_id}", width="stretch") or make_both
-                            make_letter = c2.button("Only the letter", key=f"btn_{r.adzuna_id}",
-                                                    width="stretch") or make_both
-                            if (make_cv or make_letter) and not full.strip():
-                                with st.spinner("Reading the full description from the link…"):
-                                    fetched, why = fetch_description(r.url)
-                                if fetched:
-                                    description = fetched
-                                    st.caption(f"Using the full description from {why}.")
-                                else:
-                                    st.caption(f"Could not read the link ({why}): using the Adzuna snippet. "
-                                               "Paste the description for a better result.")
-                            if make_cv:
-                                with st.spinner("1/2 · Adapting your CV to this job and to ATS filters…"
-                                                if make_both else "Adapting your CV to this job and to ATS filters…"):
-                                    try:
-                                        st.session_state[cv_key] = write_tailored_cv(
-                                            load_llm(), cv_text, r.title, r.company, description)
-                                        st.session_state[f"ats_{r.adzuna_id}"] = f"{r.title} {description}"
-                                    except Exception as e:
-                                        st.error(f"Could not write the CV: {e}. Check LLM_PROVIDER and the API "
-                                                 "key in .env, or wait a minute (free-plan limit).")
-                            if make_letter:
-                                salary_txt = (f"{money(r.salary_min)} – {money(r.salary_max)}"
-                                              if r.salary_type == "posted" else "not published")
-                                with st.spinner("2/2 · Writing your cover letter…" if make_both
-                                                else "Writing your cover letter…"):
-                                    try:
-                                        st.session_state[draft_key] = write_application(
-                                            load_llm(), cv_text, r.title, r.company, r.location, salary_txt,
-                                            description, notes)
-                                    except Exception as e:
-                                        st.error(f"Could not write the letter: {e}. Check LLM_PROVIDER and the "
-                                                 "API key in .env, or wait a minute (free-plan limit).")
+                                if cv_key in st.session_state:
+                                    cv_md, changes = split_cv_and_changes(st.session_state[cv_key])
+                                    st.markdown("#### 📄 Your CV for this job")
+                                    job_txt = st.session_state.get(f"ats_{r.adzuna_id}", f"{r.title} {description}")
+                                    before, _, _ = ats_check(job_txt, cv_text)
+                                    after, matched, missing = ats_check(job_txt, cv_md)
+                                    if after is not None:
+                                        m1, m2 = st.columns(2)
+                                        m1.metric("ATS keyword match", f"{after:.0%}",
+                                                  delta=f"{(after - before) * 100:+.0f} pts vs your original CV",
+                                                  help="Share of the posting's skills that appear in the CV, the way "
+                                                       "an ATS scores it. Paste the full description for a real check.")
+                                        m2.markdown("**Keywords covered:** " + (", ".join(matched) or "–"))
+                                        if missing:
+                                            m2.markdown("**Asked for, not in your CV:** " + ", ".join(missing))
+                                            m2.caption("Add them only if they are true (e.g. a course or a project).")
+                                    else:
+                                        st.caption("No skills found in the snippet: paste the full description "
+                                                   "to get the ATS keyword check.")
+                                    with st.container(border=True):
+                                        st.markdown(cv_md)
+                                    if changes:
+                                        st.info(changes)
+                                    d1, d2, d3 = st.columns(3)
+                                    file_downloads(d1, d2, d3, cv_md, f"CV_{slug}", r.adzuna_id, is_markdown=True)
 
-                            if cv_key in st.session_state:
-                                cv_md, changes = split_cv_and_changes(st.session_state[cv_key])
-                                st.markdown("#### 📄 Your CV for this job")
-                                job_txt = st.session_state.get(f"ats_{r.adzuna_id}", f"{r.title} {description}")
-                                before, _, _ = ats_check(job_txt, cv_text)
-                                after, matched, missing = ats_check(job_txt, cv_md)
-                                if after is not None:
-                                    m1, m2 = st.columns(2)
-                                    m1.metric("ATS keyword match", f"{after:.0%}",
-                                              delta=f"{(after - before) * 100:+.0f} pts vs your original CV",
-                                              help="Share of the posting's skills that appear in the CV, the way "
-                                                   "an ATS scores it. Paste the full description for a real check.")
-                                    m2.markdown("**Keywords covered:** " + (", ".join(matched) or "–"))
-                                    if missing:
-                                        m2.markdown("**Asked for, not in your CV:** " + ", ".join(missing))
-                                        m2.caption("Add them only if they are true (e.g. a course or a project).")
-                                else:
-                                    st.caption("No skills found in the snippet: paste the full description "
-                                               "to get the ATS keyword check.")
-                                with st.container(border=True):
-                                    st.markdown(cv_md)
-                                if changes:
-                                    st.info(changes)
-                                d1, d2, d3 = st.columns(3)
-                                file_downloads(d1, d2, d3, cv_md, f"CV_{slug}", r.adzuna_id, is_markdown=True)
+                                if draft_key in st.session_state:
+                                    letter = st.session_state[draft_key]
+                                    st.markdown("#### ✉️ Your cover letter")
+                                    with st.container(border=True):
+                                        st.text(letter)
+                                    l1, l2, l3 = st.columns(3)
+                                    file_downloads(l1, l2, l3, letter, f"Cover_letter_{slug}", r.adzuna_id,
+                                                   is_markdown=False)
 
-                            if draft_key in st.session_state:
-                                letter = st.session_state[draft_key]
-                                st.markdown("#### ✉️ Your cover letter")
-                                with st.container(border=True):
-                                    st.text(letter)
-                                l1, l2, l3 = st.columns(3)
-                                file_downloads(l1, l2, l3, letter, f"Cover_letter_{slug}", r.adzuna_id,
-                                               is_markdown=False)
-
-                            if cv_key in st.session_state or draft_key in st.session_state:
-                                st.caption("Nothing was sent. Read both once before you apply: "
-                                           "the facts must match your real CV.")
+                                if cv_key in st.session_state or draft_key in st.session_state:
+                                    st.caption("Nothing was sent. Read both once before you apply: "
+                                               "the facts must match your real CV.")
 
                 # --- Missing skills across the postings shown -------------------------------------
-                st.markdown(f"### Skills you're missing in these {len(shown)} postings")
-                if missing_count:
-                    miss_df = (pd.DataFrame({"skill": list(missing_count), "postings": list(missing_count.values())})
-                                 .sort_values("postings", ascending=False).head(15))
-                    chart = (alt.Chart(miss_df)
-                               .mark_bar(color="#c62828")
-                               .encode(x=alt.X("postings:Q", title="postings that ask for it",
-                                               axis=alt.Axis(tickMinStep=1, format="d")),
-                                       y=alt.Y("skill:N", sort="-x", title=None,
-                                               axis=alt.Axis(labelOverlap=False, labelLimit=260)),
-                                       tooltip=["skill", "postings"])
-                               .properties(height=alt.Step(26)))
-                    st.altair_chart(chart, width="stretch")
-                else:
-                    st.success("These postings don't mention any skill that is missing in your CV. 🎉")
-                st.caption(f"{n_full} of {len(shown)} postings checked with their full description, the rest with "
-                           "the snippet. Click 🔍 above to read the full descriptions.")
+                with st.expander(f"❌ Skills you're missing in these {len(shown)} postings", expanded=True):
+                    if missing_count:
+                        miss_df = (pd.DataFrame({"skill": list(missing_count), "postings": list(missing_count.values())})
+                                     .sort_values("postings", ascending=False).head(15))
+                        chart = (alt.Chart(miss_df)
+                                   .mark_bar(color="#c62828")
+                                   .encode(x=alt.X("postings:Q", title="postings that ask for it",
+                                                   axis=alt.Axis(tickMinStep=1, format="d")),
+                                           y=alt.Y("skill:N", sort="-x", title=None,
+                                                   axis=alt.Axis(labelOverlap=False, labelLimit=260)),
+                                           tooltip=["skill", "postings"])
+                                   .properties(height=alt.Step(26)))
+                        st.altair_chart(chart, width="stretch")
+                    else:
+                        st.success("These postings don't mention any skill that is missing in your CV. 🎉")
 
             # --- Skill gap -------------------------------------------------------------------
-            st.markdown("### Skills to learn (market view)")
-            g1, g2 = st.columns(2, gap="large")
-            with g1:
-                gap_top = gap.head(12).reset_index().rename(columns={"index": "skill"})
-                if gap_top.empty:
-                    st.success("Your CV covers the skills of your 30 best matches. 🎉")
-                else:
-                    chart = (alt.Chart(gap_top, title="Asked for by the 30 jobs most similar to your CV, missing in your CV")
-                               .mark_bar(color="#1565c0")
-                               .encode(x=alt.X("share:Q", axis=alt.Axis(format="%"), title="share of postings"),
-                                       y=alt.Y("skill:N", sort="-x", title=None, axis=alt.Axis(labelOverlap=False, labelLimit=260)),
-                                       tooltip=["skill", "postings", alt.Tooltip("share:Q", format=".0%")])
-                               .properties(height=alt.Step(26)))
-                    st.altair_chart(chart, width="stretch")
-            with g2:
-                base, gains = what_if(profile_key(cv_profile))
-                wanted = gains[gains["skill"].isin(gap.index[:15]) & (gains["gain_usd"] > 0)].head(6)
-                if not wanted.empty:
-                    st.markdown(f"**Salary effect of the most asked-for missing skills** (now {money(base)})")
-                    for r in wanted.itertuples():
-                        st.markdown(f"- **{r.skill}**: {r.gain_pct:+.1f}% ({r.gain_usd:+,.0f} $)")
-                    st.caption("Model associations, not promises.")
-                st.caption("Based on the full descriptions of the 30 most similar postings in our LinkedIn data "
-                           "(Adzuna snippets are too short to read skills reliably).")
-                st.caption("Skills are matched with a dictionary (like an ATS keyword filter): write the broad "
-                           "skill next to the tool in your CV, e.g. 'machine learning (scikit-learn, XGBoost)'.")
+            with st.expander("📚 Skills to learn (market view)", expanded=True):
+                g1, g2 = st.columns(2, gap="large")
+                with g1:
+                    gap_top = gap.head(12).reset_index().rename(columns={"index": "skill"})
+                    if gap_top.empty:
+                        st.success("Your CV covers the skills of your 30 best matches. 🎉")
+                    else:
+                        chart = (alt.Chart(gap_top, title="Asked for by the 30 jobs most similar to your CV, missing in your CV")
+                                   .mark_bar(color="#1565c0")
+                                   .encode(x=alt.X("share:Q", axis=alt.Axis(format="%"), title="share of postings"),
+                                           y=alt.Y("skill:N", sort="-x", title=None, axis=alt.Axis(labelOverlap=False, labelLimit=260)),
+                                           tooltip=["skill", "postings", alt.Tooltip("share:Q", format=".0%")])
+                                   .properties(height=alt.Step(26)))
+                        st.altair_chart(chart, width="stretch")
+                with g2:
+                    base, gains = what_if(profile_key(cv_profile))
+                    wanted = gains[gains["skill"].isin(gap.index[:15]) & (gains["gain_usd"] > 0)].head(6)
+                    if not wanted.empty:
+                        st.markdown(f"**Salary effect of the most asked-for missing skills** (now {money(base)})")
+                        for r in wanted.itertuples():
+                            st.markdown(f"- **{r.skill}**: {r.gain_pct:+.1f}% ({r.gain_usd:+,.0f} $)")
 
 # ============================================================================
-# Tab 3 – Market
+# Tab 4 – Market
 # ============================================================================
 with tab_market:
     jobs_meta, *_ = load_index()
     raw_skills, _ = load_job_skills()
 
     st.subheader("What each role asks for")
-    m_role = st.selectbox("Role", ROLES, key="market_role")
-    in_role = jobs_meta[jobs_meta["role"] == m_role]
-    counts = pd.Series([s for jid in in_role["job_id"] for s in raw_skills.get(jid, set())],
-                       dtype=object).value_counts()
-    share = (counts / len(in_role)).head(15).rename("share").reset_index().rename(columns={"index": "skill"})
+    c_src, c_role = st.columns([1, 1])
+    with c_src:
+        source = st.radio("Data", ["LinkedIn 2023–24", "Adzuna 2026 (your collection)"], horizontal=True,
+                          key="market_source",
+                          help="LinkedIn: full descriptions, 2023–24. Adzuna: the postings you collected in 2026 "
+                               "(+ company career pages / JSearch if you have them).")
+    with c_role:
+        m_role = st.selectbox("Role", ROLES, key="market_role")
+    if source.startswith("LinkedIn"):
+        market = jobs_meta[["job_id", "role", "salary"]].assign(
+            skills=[raw_skills.get(j, set()) for j in jobs_meta["job_id"]])
+        src_label = "LinkedIn 2023–24"
+    else:
+        market = load_market_adzuna(saved_file_key())
+        src_label = "Adzuna 2026"
+        if market.empty:
+            st.info("No saved Adzuna postings found in data/raw/adzuna (run scripts/adzuna_daily.py). "
+                    "Showing LinkedIn 2023–24.")
+            market = jobs_meta[["job_id", "role", "salary"]].assign(
+                skills=[raw_skills.get(j, set()) for j in jobs_meta["job_id"]])
+            src_label = "LinkedIn 2023–24"
+
+    in_role = market[market["role"] == m_role]
+    if not src_label.startswith("LinkedIn"):
+        # Adzuna snippets often contain only the company intro and no skill at all. Those postings say nothing
+        # about skills, so the share is computed over the postings whose text mentions at least one skill.
+        n_all = len(in_role)
+        in_role = in_role[in_role["skills"].map(len) > 0]
+    counts = pd.Series([s for sk in in_role["skills"] for s in sk], dtype=object).value_counts()
+    share = (counts / max(len(in_role), 1)).head(15).rename("share").reset_index().rename(columns={"index": "skill"})
+    share["rank"] = range(1, len(share) + 1)
     m1, m2 = st.columns(2, gap="large")
     with m1:
-        chart = (alt.Chart(share, title=f"Top skills in {len(in_role)} {m_role} postings")
-                   .mark_bar(color="#1565c0")
+        chart = (alt.Chart(share, title=f"Top skills in {len(in_role):,} {m_role} postings ({src_label}"
+                                     + (", that mention a skill)" if not src_label.startswith("LinkedIn") else ")"))
+                   .mark_bar(color="#1565c0" if src_label.startswith("LinkedIn") else "#2e7d32")
                    .encode(x=alt.X("share:Q", axis=alt.Axis(format="%"), title="share of postings"),
                            y=alt.Y("skill:N", sort="-x", title=None, axis=alt.Axis(labelOverlap=False, labelLimit=260)),
-                           tooltip=["skill", alt.Tooltip("share:Q", format=".0%")])
+                           tooltip=["rank", "skill", alt.Tooltip("share:Q", format=".0%")])
                    .properties(height=alt.Step(26)))
         st.altair_chart(chart, width="stretch")
+        if not src_label.startswith("LinkedIn"):
+            with st.expander("ℹ️ Why are these % lower than on LinkedIn?"):
+                st.markdown(f"Adzuna's API gives only the first ~500 characters of each description, often just the "
+                            f"company intro. **{len(in_role):,} of {n_all:,}** {m_role} postings mention a skill in that "
+                            f"text, so the % is computed over those, and skills listed further down are missed. "
+                            f"Compare the **order** of the skills, not the %. Postings from company career pages and "
+                            f"JSearch have the full description.")
+            old = (pd.Series([s for j in jobs_meta.loc[jobs_meta["role"] == m_role, "job_id"]
+                              for s in raw_skills.get(j, set())], dtype=object).value_counts())
+            old_rank = {sk: i + 1 for i, sk in enumerate(old.index)}
+            moves = [(sk, old_rank.get(sk), r) for sk, r in zip(share["skill"], share["rank"])]
+            up = [f"**{sk}** ({o}→{r})" if o else f"**{sk}** (not in LinkedIn)" for sk, o, r in moves
+                  if o is None or o - r >= 3]
+            if up:
+                st.markdown("📈 Moving up compared with LinkedIn 2023–24: " + ", ".join(up))
     with m2:
-        sal = jobs_meta.dropna(subset=["salary"])
+        sal = market.dropna(subset=["salary"])
         sal = sal[sal["role"].isin(ROLES)]
-        box = (alt.Chart(sal, title="Posted salaries per role (LinkedIn 2023–24)")
+        box = (alt.Chart(sal, title=f"Posted salaries per role ({src_label})")
                  .mark_boxplot(extent=1.5, outliers=False)
                  .encode(x=alt.X("salary:Q", title="yearly salary ($)", axis=alt.Axis(format="~s")),
                          y=alt.Y("role:N", title=None, sort=ROLES),
@@ -635,9 +823,12 @@ with tab_market:
                  .properties(height=280))
         st.altair_chart(box, width="stretch")
         summary = sal.groupby("role")["salary"].agg(postings="count", median="median").reindex(ROLES)
-        st.dataframe(summary.style.format({"median": "${:,.0f}"}), width="stretch")
+        st.dataframe(summary.style.format({"median": "${:,.0f}"}, na_rep="–"), width="stretch")
+        if not src_label.startswith("LinkedIn"):
+            st.caption("Only salaries published by the employer (not Adzuna's estimates); "
+                       "middle of the posted range, yearly.")
 
-    clusters = load_clusters()
+    clusters = load_clusters() if SHOW_CLUSTERS else None
     if clusters is not None:
         st.subheader("Hidden job profiles (clusters of job descriptions)")
         prof = (clusters.merge(jobs_meta[["job_id", "salary"]], on="job_id", how="left")
@@ -650,3 +841,47 @@ with tab_market:
         st.dataframe(prof.style.format({"median_salary": "${:,.0f}"}), width="stretch")
         st.caption("From notebook 07: K-Means on the description embeddings, without using titles. "
                    "Medians based on few salaries are a hint, not a fact.")
+
+
+# ============================================================================
+# Tab 2 – Postings the daily agent sent you (read-only)
+# ============================================================================
+REPORTS_DIR = ROOT / "daily_matches"          # written by scripts/daily_agent.py and scripts/daily_matches.py
+
+
+def report_label(path):
+    """agent_2026-12-11_1038.md -> '11 Dec 2026, 10:38 · chosen by the agent'."""
+    import re
+    from datetime import datetime
+    kind = "chosen by the agent" if path.name.startswith("agent_") else "plain ranking (no LLM)"
+    m = re.search(r"(\d{4}-\d{2}-\d{2})_(\d{4})", path.name)
+    if not m:
+        return f"{path.stem} · {kind}"
+    when = datetime.strptime(m.group(1) + m.group(2), "%Y-%m-%d%H%M")
+    return f"{when:%d %b %Y, %H:%M} · {kind}"
+
+
+with tab_sent:
+    st.subheader("Daily report: postings the agent sent you")
+    st.caption("Every morning scripts/daily_agent.py collects new Adzuna postings, lets the agent pick the best ones "
+               "for your CV and emails them to you. The same reports are shown here. Nothing was sent to any "
+               "employer: to apply, open a posting, then use 📄 Your CV to adapt your CV and write the cover letter.")
+    reports = sorted(list(REPORTS_DIR.glob("agent_*.md")) + list(REPORTS_DIR.glob("matches_*.md")),
+                     key=lambda f: f.stat().st_mtime, reverse=True)
+    if not reports:
+        st.info("No reports yet. Run the daily agent once (double-click run_daily_agent.bat, or "
+                "`.venv\\Scripts\\python.exe scripts\\daily_agent.py`) and come back here.")
+    else:
+        seen_file = REPORTS_DIR / "already_reported.json"
+        try:
+            n_sent = len(json.loads(seen_file.read_text())) if seen_file.exists() else None
+        except (ValueError, OSError):
+            n_sent = None
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Reports", len(reports))
+        c2.metric("Postings sent so far", n_sent if n_sent is not None else "–")
+        c3.metric("Last report", report_label(reports[0]).split(" · ")[0])
+        choice = st.selectbox("Report", reports, format_func=report_label, key="sent_report")
+        with st.container(border=True):
+            st.markdown(choice.read_text(encoding="utf-8"))
+

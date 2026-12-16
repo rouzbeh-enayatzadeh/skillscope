@@ -1,7 +1,7 @@
 """
 Skillscope · Daily Adzuna pipeline
 ==================================
-Run once a day (Windows Task Scheduler) during the collection period. Each run:
+Run it by hand whenever you want new postings (once a day is enough). Each run:
 
   1. Downloads NEW US data-job postings with salary from the Adzuna API
      (keeps everything collected before, skips postings already saved).
@@ -51,8 +51,6 @@ from dotenv import load_dotenv
 PROJECT = Path(__file__).resolve().parents[1]      # .../skillscope
 sys.path.append(str(PROJECT))
 
-START_DATE = date(2026, 11, 27)                    # first day of collection
-DAYS = 10                                          # stop after this many days
 
 RAW_DIR = PROJECT / "data" / "raw" / "adzuna"            # one file per run, never overwritten
 PROC_DIR = PROJECT / "data" / "processed" / "adzuna"     # one clean + one features file per run
@@ -327,12 +325,8 @@ def main():
         handlers=[logging.FileHandler(LOG_DIR / f"adzuna_{date.today()}.log", encoding="utf-8"),
                   logging.StreamHandler()])
 
-    day = (date.today() - START_DATE).days + 1
-    if not args.no_download and day > DAYS:
-        log.info(f"collection period finished ({DAYS} days from {START_DATE}); nothing to do. "
-                 "Delete the scheduled task or change START_DATE / DAYS.")
-        return
-    log.info(f"===== Adzuna run {datetime.now():%Y-%m-%d %H:%M} (day {day} of {DAYS}) =====")
+    day = date.today().toordinal()     # only used to rotate the order of the queries each day
+    log.info(f"===== Adzuna run {datetime.now():%Y-%m-%d %H:%M} =====")
 
     if args.no_download:
         raw = load_all_raw()
