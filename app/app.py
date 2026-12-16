@@ -465,6 +465,8 @@ with tab_cv:
         role_filter = st.multiselect("Only these roles (optional)", ROLES, key="cv_roles")
         only_posted = st.checkbox("Only postings with a published salary", value=False,
                                   help="Hide postings without salary or with a salary estimated by Adzuna.")
+        max_age = st.selectbox("Published in the last", [7, 14, 30], index=0, key="cv_max_age",
+                               format_func=lambda d: f"{d} days")
         use_live = st.checkbox("Search live on Adzuna", value=True,
                                help="One API call per search (50 postings published now). Results are cached "
                                     "for 1 hour and saved to data/raw/adzuna_live/.")
@@ -539,6 +541,9 @@ with tab_cv:
                     pool = pool[pool["role"].isin(role_filter)]
                 if cv_state != "NO_STATE":                                    # your state + remote / no state given
                     pool = pool[pool["state"].isin([cv_state, "NO_STATE"])]
+                pool = pool[pool["days_old"].fillna(0) <= max_age]            # recent postings only
+                gone = [k[5:] for k, v in st.session_state.items() if k.startswith("gone_") and v]
+                pool = pool[~pool["adzuna_id"].astype(str).isin(gone)]        # closed postings (page not found)
             if not n_found:
                 st.info("No open postings found. Run the daily Adzuna script or check the API keys in .env.")
             elif pool.empty:
@@ -561,11 +566,17 @@ with tab_cv:
                         with st.spinner(f"Reading the full job descriptions ({len(todo)})…"):
                             # a few pages at the same time instead of one after the other: ~4x faster
                             with ThreadPoolExecutor(max_workers=4) as pool_ex:
-                                results = list(pool_ex.map(lambda r: fetch_description(r.url)[0], todo))
-                            for r, text in zip(todo, results):
+                                results = list(pool_ex.map(lambda r: fetch_description(r.url), todo))
+                            closed = False
+                            for r, (text, why) in zip(todo, results):
                                 st.session_state[f"tried_{r.adzuna_id}"] = True
                                 if text:
                                     st.session_state[f"full_{r.adzuna_id}"] = text
+                                elif "answered 404" in why or "answered 410" in why:
+                                    st.session_state[f"gone_{r.adzuna_id}"] = True    # the posting was closed
+                                    closed = True
+                        if closed:
+                            st.rerun()                                # show the next postings instead
 
                     missing_count, have_count = {}, {}
                     for i, r in enumerate(shown.itertuples()):
@@ -591,42 +602,28 @@ with tab_cv:
                                                               f"match {r.score:.2f}"] if x and x != "nan"))
                             if isinstance(r.url, str):
                                 a.markdown(f"[Open the posting and apply ↗]({r.url})")
-                            if r.salary_type in ("posted", "estimated"):
-                                mid = (r.salary_min + r.salary_max) / 2
-                                label = "Posted salary" if r.salary_type == "posted" else "Adzuna estimate"
-                                b.metric(label, money(mid),
-                                         help=f"{money(r.salary_min)} – {money(r.salary_max)}" if r.salary_min != r.salary_max else None)
-                            else:
+                            if r.salary_type == "posted":                 # the employer's own range
+                                rng = (f"{money(r.salary_min)} – {money(r.salary_max)}"
+                                       if r.salary_min != r.salary_max else money(r.salary_min))
+                                b.metric("Salary (posted)", rng)
+                            else:                                          # no salary published: our model's range
                                 jr = predictor.predict_range({"title": r.title, "role": r.role, "level": r.level,
-                                                              "state": r.state, "skills": sorted(
-                                                                  set(extract_skills(str(r.description))) & set(MODEL_SKILLS))})
-                                b.metric("Model estimate", money(jr["p50"]),
-                                         help=f"No salary in the posting. P10–P90: {money(jr['p10'])} – {money(jr['p90'])}")
+                                                              "state": r.state,
+                                                              "skills": sorted(set(job_sk) & set(MODEL_SKILLS))})
+                                b.metric("Estimated salary", f"{money(jr['p10'])} – {money(jr['p90'])}",
+                                         help="Not published by the employer. Range from our salary model "
+                                              f"(P10–P90, median {money(jr['p50'])}).")
                             if job_sk:
                                 a.markdown(("✅ **You have:** " + ", ".join(have_sk) if have_sk else "✅ **You have:** –")
                                            + "  \n" + ("❌ **You're missing:** " + ", ".join(miss_sk) if miss_sk
                                                        else "🎉 **You have every skill it mentions**"))
-                            if from_full and a.toggle("Show the job description", key=f"showdesc_{r.adzuna_id}"):
-                                st.write(job_txt)
 
                             # --- Application for THIS posting (human in the loop: nothing is sent) ---
                             draft_key, cv_key = f"draft_{r.adzuna_id}", f"cv_{r.adzuna_id}"
                             slug = f"{str(r.company)[:30]}_{r.adzuna_id}".replace(" ", "_").replace("/", "-")
                             if a.toggle("✍️ Prepare my application: adapted CV + cover letter", key=f"prep_{r.adzuna_id}",
                                         value=draft_key in st.session_state or cv_key in st.session_state):
-                                if f"desc_{r.adzuna_id}" not in st.session_state and st.session_state.get(f"full_{r.adzuna_id}"):
-                                    st.session_state[f"desc_{r.adzuna_id}"] = st.session_state[f"full_{r.adzuna_id}"]
-                                msg_key = f"fetchmsg_{r.adzuna_id}"
-                                st.button("🔗 Read the full description from the link", key=f"fetch_{r.adzuna_id}",
-                                          on_click=fill_description, args=(r.adzuna_id, r.url))
-                                if msg_key in st.session_state:
-                                    ok, msg = st.session_state[msg_key]
-                                    (st.success if ok else st.warning)(msg)
-                                full = st.text_area(
-                                    "Full job description (read from the link, or paste it yourself)",
-                                    key=f"desc_{r.adzuna_id}", height=160,
-                                    placeholder="Empty = it will try to read the link when you click the blue button. "
-                                                "If the site blocks it, open the posting and paste the description.")
+                                full = st.session_state.get(f"full_{r.adzuna_id}", "")   # read automatically above
                                 notes = st.text_input("Anything to stress or avoid in the letter? (optional)",
                                                       key=f"notes_{r.adzuna_id}",
                                                       placeholder="e.g. mention my bootcamp project, I can relocate")
@@ -642,10 +639,6 @@ with tab_cv:
                                         fetched, why = fetch_description(r.url)
                                     if fetched:
                                         description = fetched
-                                        st.caption(f"Using the full description from {why}.")
-                                    else:
-                                        st.caption(f"Could not read the link ({why}): using the Adzuna snippet. "
-                                                   "Paste the description for a better result.")
                                 if make_cv:
                                     with st.spinner("1/2 · Adapting your CV to this job and to ATS filters…"
                                                     if make_both else "Adapting your CV to this job and to ATS filters…"):
@@ -680,14 +673,13 @@ with tab_cv:
                                         m1.metric("ATS keyword match", f"{after:.0%}",
                                                   delta=f"{(after - before) * 100:+.0f} pts vs your original CV",
                                                   help="Share of the posting's skills that appear in the CV, the way "
-                                                       "an ATS scores it. Paste the full description for a real check.")
+                                                       "an ATS scores it.")
                                         m2.markdown("**Keywords covered:** " + (", ".join(matched) or "–"))
                                         if missing:
                                             m2.markdown("**Asked for, not in your CV:** " + ", ".join(missing))
                                             m2.caption("Add them only if they are true (e.g. a course or a project).")
                                     else:
-                                        st.caption("No skills found in the snippet: paste the full description "
-                                                   "to get the ATS keyword check.")
+                                        st.caption("No skills found in this job description.")
                                     with st.container(border=True):
                                         st.markdown(cv_md)
                                     if changes:
