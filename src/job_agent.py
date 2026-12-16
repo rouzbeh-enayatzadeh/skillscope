@@ -275,7 +275,15 @@ def write_application(model, cv_text, title, company, location, salary, descript
     prompt = APPLICATION_PROMPT.format(
         today=date.today().strftime("%B %d, %Y"), cv=" ".join(str(cv_text).split()[:600]), title=title, company=company, location=location,
         salary=salary, description=str(description or "")[:6000], notes=notes or "none")
-    return final_text(invoke_long(model, [{"role": "user", "content": prompt}], on_step))
+    letter = final_text(invoke_long(model, [{"role": "user", "content": prompt}], on_step))
+    return remove_placeholders(letter)
+
+
+def remove_placeholders(letter):
+    """The code decides, not the prompt: drop lines that are only a placeholder such as "[Your Name]"
+    or "[Candidate]" (the model still writes them when the CV has no name, although the prompt forbids it)."""
+    lines = [ln for ln in letter.splitlines() if not re.fullmatch(r"\s*\[[^\]\n]{1,40}\]\s*", ln)]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def check_letter(model, cv_text, letter, on_step=lambda text: None):
