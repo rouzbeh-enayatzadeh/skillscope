@@ -624,7 +624,10 @@ with tab_cv:
                                                               f"match {r.score:.2f}"] if x and x != "nan"))
                             if isinstance(r.url, str):
                                 a.markdown(f"[Open the posting and apply ↗]({r.url})")
-                            if r.salary_type == "posted":                 # the employer's own range
+                            posted_pay = getattr(r, "posted_pay", None)
+                            if isinstance(posted_pay, str):
+                                b.metric("Salary (posted)", posted_pay)
+                            elif r.salary_type == "posted":
                                 rng = (f"{money(r.salary_min)} – {money(r.salary_max)}"
                                        if r.salary_min != r.salary_max else money(r.salary_min))
                                 b.metric("Salary (posted)", rng)
@@ -672,7 +675,8 @@ with tab_cv:
                                             st.error(f"Could not write the CV: {e}. Check LLM_PROVIDER and the API "
                                                      "key in .env, or wait a minute (free-plan limit).")
                                 if make_letter:
-                                    salary_txt = (f"{money(r.salary_min)} – {money(r.salary_max)}"
+                                    salary_txt = (posted_pay if isinstance(posted_pay, str) else
+                                                  f"{money(r.salary_min)} – {money(r.salary_max)}"
                                                   if r.salary_type == "posted" else "not published")
                                     with st.spinner("2/2 · Writing your cover letter…" if make_both
                                                     else "Writing your cover letter…"):

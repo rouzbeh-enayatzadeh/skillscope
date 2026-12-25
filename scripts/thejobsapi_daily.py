@@ -38,15 +38,25 @@ def flatten(job):
     if pd.isna(posted):
         return
     pay = job.get("salary") or {}
-    lo = hi = None
-    if isinstance(pay, dict) and pay.get("currency") == "USD" and pay.get("period") == "YEAR":
+    lo = hi = label = None
+    if isinstance(pay, dict) and pay.get("currency") == "USD" and pay.get("period") in ("YEAR", "WEEK"):
         low, high = pay.get("min"), pay.get("max")
-        if isinstance(low, (int, float)) and isinstance(high, (int, float)) and 0 < low <= high:
-            lo, hi = low, high
+        # Only complete annual ranges belong in the market statistics.
+        if isinstance(high, (int, float)) and high > 0:
+            if not low:
+                label = f"Up to ${high:,} per {pay['period'].lower()}"
+            elif isinstance(low, (int, float)) and 0 < low <= high:
+                if pay["period"] == "YEAR":
+                    lo, hi = low, high
+                else:
+                    label = f"${low:,} – ${high:,} per week" if low != high else f"${low:,} per week"
+        elif isinstance(low, (int, float)) and low > 0:
+            label = f"From ${low:,} per {pay['period'].lower()}"
     return {
         "adzuna_id": f"tja-{job['id']}", "query": TITLE, "title": job["title"],
         "company": job.get("organization"), "location": loc.get("label") or "United States",
         "area": us_area(loc.get("state"), loc.get("city")),
+        "posted_pay": label,
         "salary_min": lo, "salary_max": hi, "salary_is_predicted": 0 if lo else None,
         "contract_type": None, "contract_time": None, "category": job.get("source"),
         "created": posted.strftime("%Y-%m-%dT%H:%M:%SZ"), "description": job.get("description_text"),

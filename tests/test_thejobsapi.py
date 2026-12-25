@@ -43,6 +43,16 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(df["state"].tolist(), ["NY", "NY"])
         self.assertEqual(df["salary_type"].tolist(), ["posted", "none"])
 
+    def test_weekly_pay_and_ceilings_stay_out_of_annual_midpoints(self, get):
+        weekly = dict(JOB["salary"], period="WEEK", min=1200, max=1500)
+        for pay, text in [(weekly, "$1,200 – $1,500 per week"),
+                          (dict(weekly, min=0), "Up to $1,500 per week"),
+                          (dict(JOB["salary"], min=0), "Up to $110,000 per year")]:
+            row = source.flatten(dict(JOB, salary=pay))
+            self.assertEqual(row["posted_pay"], text)
+            self.assertIsNone(row["salary_min"])
+            self.assertIsNone(row["salary_max"])
+
     def test_account_caps_records_and_calls(self, get):
         get.side_effect = [page([JOB] * 98, "a"), page([JOB] * 2, "b")]
         source.collect("test")
