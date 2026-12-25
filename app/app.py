@@ -155,11 +155,13 @@ def embed_postings(df):
     return np.stack([cache[i] for i in ids])
 
 
-def saved_file_key():
-    """The saved posting files (Adzuna + company career pages + JSearch) and when they last changed."""
+def saved_file_key(include_thejobsapi=False):
+    """The saved posting files and when they last changed. Include The Jobs API only for CV matches."""
     paths = ([f for f in adzuna.saved_files(ROOT) if f.parent.name == "adzuna"]
              + sorted((ROOT / "data" / "raw" / "greenhouse").glob("*.csv"))   # company career pages
              + sorted((ROOT / "data" / "raw" / "jsearch").glob("*.csv")))     # JSearch (Google for Jobs)
+    if include_thejobsapi:
+        paths += sorted((ROOT / "data" / "raw" / "thejobsapi").glob("*.csv"))
     return tuple((str(f), f.stat().st_mtime) for f in paths)
 
 
@@ -526,7 +528,7 @@ with tab_cv:
                          if use_live else (pd.DataFrame(), None))
             if err:
                 st.warning(f"Live search not available: {err}. Showing saved postings only.")
-            file_key = saved_file_key()
+            file_key = saved_file_key(include_thejobsapi=True)
             saved, saved_emb = load_saved_jobs(file_key)
             live_emb = embed_postings(live)
 
@@ -610,6 +612,8 @@ with tab_cv:
                         status = "🟢 Live now" if r.found_by == "live" else f"🕓 Saved on {r.collected_on}"
                         if str(r.adzuna_id).startswith(("gh-", "lv-")):
                             status += " · from the company's careers page (full description)"
+                        elif str(r.adzuna_id).startswith("tja-"):
+                            status += " · via The Jobs API"
                         elif str(r.adzuna_id).startswith("js-") and isinstance(r.category, str):
                             status += f" · published on {r.category} (via JSearch, full description)"
                         posted = f"posted {int(r.days_old)} days ago" if pd.notna(r.days_old) else ""
@@ -620,7 +624,10 @@ with tab_cv:
                                                               f"match {r.score:.2f}"] if x and x != "nan"))
                             if isinstance(r.url, str):
                                 a.markdown(f"[Open the posting and apply ↗]({r.url})")
-                            if r.salary_type == "posted":                 # the employer's own range
+                            posted_pay = getattr(r, "posted_pay", None)
+                            if isinstance(posted_pay, str):
+                                b.metric("Salary (posted)", posted_pay)
+                            elif r.salary_type == "posted":
                                 rng = (f"{money(r.salary_min)} – {money(r.salary_max)}"
                                        if r.salary_min != r.salary_max else money(r.salary_min))
                                 b.metric("Salary (posted)", rng)
@@ -668,7 +675,8 @@ with tab_cv:
                                             st.error(f"Could not write the CV: {e}. Check LLM_PROVIDER and the API "
                                                      "key in .env, or wait a minute (free-plan limit).")
                                 if make_letter:
-                                    salary_txt = (f"{money(r.salary_min)} – {money(r.salary_max)}"
+                                    salary_txt = (posted_pay if isinstance(posted_pay, str) else
+                                                  f"{money(r.salary_min)} – {money(r.salary_max)}"
                                                   if r.salary_type == "posted" else "not published")
                                     with st.spinner("2/2 · Writing your cover letter…" if make_both
                                                     else "Writing your cover letter…"):

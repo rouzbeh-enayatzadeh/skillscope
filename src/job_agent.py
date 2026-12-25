@@ -470,6 +470,8 @@ class JobSearchAgent:
                 "(about 7 in 10 real salaries fall in this range)")
 
     def _salary_text(self, r):
+        if isinstance(getattr(r, "posted_pay", None), str):
+            return f"{r.posted_pay} (posted by employer)"
         if r.salary_type in ("posted", "estimated") and pd.notna(r.salary_min):
             lo, hi = r.salary_min, r.salary_max
             rng = money(lo) if lo == hi else f"{money(lo)} – {money(hi)}"

@@ -53,6 +53,17 @@ Optional keys go in a `.env` file in the project folder (gitignored, never commi
     EMAIL_PASSWORD=...       # a Gmail app password (16 letters), not your normal password
     EMAIL_SMTP=smtp.gmail.com
 
+### The [Jobs API](https://thejobsapi.com/) (optional)
+
+**Try with free sample jobs** using `python scripts/thejobsapi_daily.py`. The script previews data and AI
+roles from a shared sample of 500 US jobs refreshed daily at midnight UTC. It uses no account or key
+and saves nothing. Some days there may be no matching titles.
+
+**Connect your account** by setting `THEJOBSAPI_KEY` in `.env` and running
+`python scripts/thejobsapi_daily.py --account`. Full search has a free 14-day trial, then requires a
+subscription. Each run uses up to five requests and 100 US postings first seen in the last 24 hours.
+New matches go to `data/raw/thejobsapi/` for CV matching. The market analysis and daily emails stay unchanged.
+
 ### Daily job agent (optional)
 
 `scripts/daily_agent.py` collects new Adzuna postings, lets the LLM agent pick the best ones for a CV
